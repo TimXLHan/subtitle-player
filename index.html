@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="theme-color" content="#000000">
+<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0}[hidden]{display:none!important}button,input,select{font:inherit}</style>
+<title>影院字幕播放器</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: one black screen. Subtitle fills the stage; a control sheet sits at the bottom and hides while playing. */
+:root {
+  color-scheme: dark;
+  --bg: #000000; --panel: #141312; --line: #2b2925; --ink: #e9e6df; --muted: #8d887d; --accent: #d9a441;
+  --sub-size: 34px; --en-size: 17px; --sub-light: 0.85;
+  --font: -apple-system, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+}
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--ink); font-family: var(--font); font-size: 15px; overflow: hidden;
+  -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+#app { height: 100%; display: flex; flex-direction: column; }
+#stage { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+  padding-block: 16px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); cursor: pointer; }
+#sub { font-size: var(--sub-size); line-height: 1.45; text-align: center; white-space: pre-line; font-weight: 500;
+  color: rgb(255 255 255 / var(--sub-light)); max-width: 26em; overflow-wrap: anywhere; min-height: 1.45em; }
+#sub .en { font-size: var(--en-size); font-weight: 400; line-height: 1.35; margin-top: 0.25em; color: rgb(255 255 255 / calc(var(--sub-light) * 0.62)); }
+#vid, #cv { position: absolute; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
+#next { font-size: 14px; color: var(--muted); text-align: center; white-space: pre-line; max-width: 30em; opacity: 0.8; }
+#tag { font-size: 12px; color: var(--muted); letter-spacing: 0.08em; }
+#panel { background: var(--panel); border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 12px;
+  padding-block: 12px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.hide #panel, .hide #next, .hide #tag { display: none; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row.center { justify-content: center; }
+.grow { flex: 1; min-width: 0; }
+button, .filebtn { font: inherit; color: var(--ink); background: #1f1d1a; border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px 9px; min-height: 42px; cursor: pointer; white-space: nowrap; }
+button:active { background: #2b2925; }
+button:focus-visible, input:focus-visible, select:focus-visible, .filebtn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+#play { background: var(--accent); color: #17130a; border-color: var(--accent); font-weight: 600; min-width: 84px; font-size: 16px; }
+#clock { font-variant-numeric: tabular-nums; font-size: 20px; font-weight: 600; }
+#total, .hint, label { color: var(--muted); font-size: 13px; }
+input[type=range] { width: 100%; accent-color: var(--accent); height: 28px; margin: 0; }
+input[type=text], select { font: inherit; color: var(--ink); background: #0c0b0a; border: 1px solid var(--line); border-radius: 8px;
+  padding: 9px 10px; min-height: 42px; width: 6.5em; }
+select { width: auto; }
+.filebtn { display: inline-flex; align-items: center; position: relative; overflow: hidden; }
+.filebtn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.field { display: flex; align-items: center; gap: 8px; flex: 1 1 180px; min-width: 0; }
+.field input[type=range] { flex: 1; min-width: 0; }
+details summary { color: var(--muted); font-size: 13px; cursor: pointer; padding-block: 4px; }
+details .row { margin-top: 10px; }
+#msg { color: var(--accent); font-size: 13px; min-height: 1.2em; text-align: center; }
+</style>
+
+<video id="vid" muted playsinline></video><canvas id="cv" width="1280" height="720"></canvas>
+<div id="app">
+  <div id="stage" role="button" tabindex="0" aria-label="点击显示或隐藏控制栏">
+    <div id="tag"></div>
+    <div id="sub" aria-live="off"></div>
+    <div id="next"></div>
+    <div id="msg" role="status"></div>
+  </div>
+
+  <div id="panel">
+    <div class="row">
+      <span id="clock">00:00:00</span><span id="total"></span>
+      <span class="grow"></span>
+      <button id="full" type="button">全屏</button>
+      <label class="filebtn">选择字幕文件<input id="file" type="file" accept=".srt,.vtt,.ass,.ssa,.txt,.zip,text/plain,application/zip"></label>
+    </div>
+    <input id="seek" type="range" min="0" max="100" step="1" value="0" aria-label="进度">
+    <div class="row center">
+      <button id="b-10" type="button">−10秒</button>
+      <button id="b-1" type="button">−1秒</button>
+      <button id="play" type="button">开始</button>
+      <button id="f-1" type="button">+1秒</button>
+      <button id="f-10" type="button">+10秒</button>
+    </div>
+    <div class="row center">
+      <button id="prev" type="button">上一句</button>
+      <button id="nextb" type="button">下一句</button>
+      <input id="jump" type="text" inputmode="numeric" placeholder="时:分:秒" aria-label="跳转到时间，例如 15:00 或 1:02:30">
+      <button id="go" type="button">跳转</button>
+    </div>
+    <div class="row" id="pickrow" hidden><label for="pick">压缩包里的字幕</label><select id="pick" class="grow"></select></div>
+    <details id="more">
+      <summary>显示设置</summary>
+      <div class="row">
+        <div class="field"><label for="size">中文字号</label><input id="size" type="range" min="16" max="80" step="1" value="34"></div>
+        <div class="field"><label for="ensize">英文字号</label><input id="ensize" type="range" min="10" max="48" step="1" value="17"></div>
+        <div class="field"><label for="light">亮度</label><input id="light" type="range" min="20" max="100" step="5" value="85"></div>
+      </div>
+      <div class="row">
+        <label for="speed">速度</label>
+        <select id="speed">
+          <option value="0.959">0.959（字幕偏快时）</option>
+          <option value="1" selected>1.000 正常</option>
+          <option value="1.001">1.001</option>
+          <option value="1.0427">1.043（字幕偏慢时）</option>
+        </select>
+        <label for="mode">双语</label>
+        <select id="mode">
+          <option value="mix" selected>中文大字 + 英文小字</option>
+          <option value="zh">只显示中文</option>
+          <option value="all">全部同样大小</option>
+        </select>
+        <button id="reset" type="button">回到开头</button>
+      </div>
+      <p class="hint">对时方法：电影里听到一句台词时，点"上一句/下一句"找到它，字幕会从这句的开头继续计时。点画面可隐藏或显示控制栏；在 iPhone 上“全屏”会把字幕当作视频全屏播放，可以横屏；要对时或调字号，先点左上角退出全屏。字幕和进度保存在本机浏览器，刷新页面不会丢。</p>
+    </details>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var store = {
+    get: function (k) { try { return JSON.parse(localStorage.getItem("subplayer." + k)); } catch (e) { return null; } },
+    set: function (k, v) { try { localStorage.setItem("subplayer." + k, JSON.stringify(v)); } catch (e) {} }
+  };
+
+  /* ---------- Parsing ---------- */
+  function toMs(s) {                       // 01:02:03,456  |  02:03.456  |  1:02:03.45
+    var m = /(?:(\d+):)?(\d+):(\d+)(?:[.,](\d+))?/.exec(s);
+    if (!m) return NaN;
+    var frac = m[4] ? Number((m[4] + "00").slice(0, 3)) : 0;
+    return ((Number(m[1] || 0) * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000 + frac;
+  }
+  function clean(t) {
+    return t.replace(/\{[^}]*\}/g, "").replace(/<[^>]+>/g, "").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ")
+      .split("\n").map(function (l) { return l.trim(); }).filter(Boolean).join("\n");
+  }
+  function parseSubs(text) {
+    text = text.replace(/^﻿/, "").replace(/\r\n?/g, "\n");
+    var cues = [];
+    if (/^\s*Dialogue:/m.test(text)) {     // ASS / SSA
+      text.split("\n").forEach(function (line) {
+        if (!/^\s*Dialogue:/.test(line)) return;
+        var p = line.replace(/^\s*Dialogue:\s*/, "").split(",");
+        var body = clean(p.slice(9).join(","));
+        var s = toMs(p[1]), e = toMs(p[2]);
+        if (body && !isNaN(s) && !isNaN(e)) cues.push({ s: s, e: e, t: body });
+      });
+    } else {                               // SRT / VTT
+      text.split(/\n{2,}/).forEach(function (block) {
+        var lines = block.split("\n"), i = lines.findIndex(function (l) { return l.indexOf("-->") >= 0; });
+        if (i < 0) return;
+        var parts = lines[i].split("-->"), s = toMs(parts[0]), e = toMs(parts[1]);
+        var body = clean(lines.slice(i + 1).join("\n"));
+        if (body && !isNaN(s) && !isNaN(e)) cues.push({ s: s, e: e, t: body });
+      });
+    }
+    cues.sort(function (a, b) { return a.s - b.s; });
+    return cues;
+  }
+  function decode(buf) {                   // Chinese subtitles are often GBK or UTF-16, not UTF-8
+    var b = new Uint8Array(buf);
+    if (b[0] === 0xFF && b[1] === 0xFE) return new TextDecoder("utf-16le").decode(buf);
+    if (b[0] === 0xFE && b[1] === 0xFF) return new TextDecoder("utf-16be").decode(buf);
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch (e) {}
+    try { return new TextDecoder("gb18030").decode(buf); } catch (e) {}
+    return new TextDecoder("utf-8").decode(buf);
+  }
+  if (typeof module !== "undefined") { module.exports = { parseSubs: parseSubs, toMs: toMs }; return; }
+
+  /* ---------- State ---------- */
+  var DEMO = "1\n00:00:02,000 --> 00:00:05,000\n这是示例字幕\n\n2\n00:00:06,000 --> 00:00:10,000\n点“选择字幕文件”载入 .srt 或 .zip\n\n3\n00:00:11,000 --> 00:00:15,000\n电影开始的瞬间点“开始”\n\n4\n00:00:16,000 --> 00:00:21,000\n听到台词对不上时\n用“上一句 / 下一句”对齐";
+  var cues = [], name = "", isDemo = true;
+  var base = 0, startedAt = 0, running = false, speed = 1;   // base: ms on the film clock when last paused or adjusted
+  var lastShown = null, hideTimer = null, wake = null, seeking = false;
+
+  function now() { return running ? base + (Date.now() - startedAt) * speed : base; }
+  function duration() { return cues.length ? cues[cues.length - 1].e + 5000 : 0; }
+  function setTime(ms) {
+    base = Math.max(0, Math.min(ms, duration())); startedAt = Date.now(); lastShown = null; save(); render();
+    $("play").textContent = running ? "暂停" : (base > 0 ? "继续" : "开始");
+  }
+  function save() { store.set("state", { base: base, startedAt: startedAt, running: running, speed: speed }); }
+  function fmt(ms) {
+    var s = Math.floor(ms / 1000), p = function (n) { return (n < 10 ? "0" : "") + n; };
+    return p(Math.floor(s / 3600)) + ":" + p(Math.floor(s / 60) % 60) + ":" + p(s % 60);
+  }
+  function indexAt(ms) {                   // last cue starting at or before ms, or -1
+    var lo = 0, hi = cues.length - 1, ans = -1;
+    while (lo <= hi) { var mid = (lo + hi) >> 1; if (cues[mid].s <= ms) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+    return ans;
+  }
+
+  var CJK = /[\u3400-\u9fff]/;
+  function shown(t) {                      // -> [{ text, en }]; en marks a line to draw small
+    var mode = $("mode").value, lines = t.split("\n");
+    var hasZh = lines.some(function (l) { return CJK.test(l); });
+    if (mode === "all" || !hasZh) return lines.map(function (l) { return { text: l, en: false }; });
+    if (mode === "zh") return lines.filter(function (l) { return CJK.test(l); }).map(function (l) { return { text: l, en: false }; });
+    return lines.map(function (l) { return { text: l, en: !CJK.test(l) }; });
+  }
+  function plain(t) { return shown(t).filter(function (l) { return !l.en; }).map(function (l) { return l.text; }).join("\n"); }
+
+  /* ---------- Rendering ---------- */
+  function render() {
+    var t = now();
+    if (running && t >= duration()) { running = false; base = duration(); save(); updatePlay(); }
+    var i = indexAt(t), active = [];
+    for (var k = i; k >= 0 && k > i - 4; k--) if (cues[k].e > t) active.unshift(cues[k].t);
+    var text = active.join("\n\n");
+    if (text !== lastShown) {
+      lastShown = text;
+      var box = $("sub"); box.textContent = "";
+      active.forEach(function (cue) {
+        shown(cue).forEach(function (l) { var d = document.createElement("div"); if (l.en) d.className = "en"; d.textContent = l.text; box.appendChild(d); });
+      });
+      var nx = cues[i + 1];
+      $("next").textContent = nx ? "下一句  " + fmt(nx.s) + "\n" + plain(nx.t) : "";
+    }
+    $("clock").textContent = fmt(t);
+    if (!seeking) $("seek").value = Math.floor(t / 1000);
+  }
+  function loop() { render(); requestAnimationFrame(loop); }
+  function updatePlay() {
+    $("play").textContent = running ? "暂停" : (base > 0 ? "继续" : "开始");
+    if (running) { requestWake(); armHide(); } else { releaseWake(); showPanel(); }
+  }
+  function showPanel() { document.body.classList.remove("hide"); clearTimeout(hideTimer); }
+  function armHide() {
+    clearTimeout(hideTimer);
+    if (running && !$("more").open) hideTimer = setTimeout(function () { if (running) document.body.classList.add("hide"); }, 5000);
+  }
+  function say(m) { $("msg").textContent = m; if (m) setTimeout(function () { if ($("msg").textContent === m) $("msg").textContent = ""; }, 7000); }
+
+  function requestWake() {
+    if (!navigator.wakeLock || wake) return;
+    navigator.wakeLock.request("screen").then(function (w) { wake = w; w.addEventListener("release", function () { wake = null; }); })
+      .catch(function () { say("无法保持屏幕常亮，请在系统设置里把自动锁定调长"); });
+  }
+  function releaseWake() { if (wake) { wake.release().catch(function () {}); wake = null; } }
+
+  /* ---------- Loading ---------- */
+  function load(text, fileName, demo, keepTime) {
+    var parsed = parseSubs(text);
+    if (!parsed.length) { say("没有读到字幕，请确认是 .srt / .vtt / .ass 文件"); return false; }
+    cues = parsed; name = fileName; isDemo = demo;
+    $("seek").max = Math.ceil(duration() / 1000);
+    $("total").textContent = " / " + fmt(duration()) + " · " + cues.length + " 句";
+    $("tag").textContent = demo ? "示例字幕 · 尚未载入文件" : fileName;
+    if (!keepTime) { running = false; base = 0; save(); }
+    lastShown = null; updatePlay(); render();
+    return true;
+  }
+  function useText(text, fileName) {
+    if (load(text, fileName, false, false)) { store.set("subs", { name: fileName, text: text }); say("已载入：" + fileName); }
+  }
+  var zipEntries = [];
+  function score(n) {                       // prefer Simplified Chinese, then any Chinese, over English
+    var s = 0;
+    if (/chs|sc\b|简|gb|zh-hans|zh-cn/i.test(n)) s += 3;
+    if (/zh|chi|cn|中|双语|cht|tc\b|繁/i.test(n)) s += 2;
+    if (/\beng?\b|english/i.test(n)) s -= 1;
+    if (/\.srt$/i.test(n)) s += 0.5;
+    return s;
+  }
+  function openZip(buf, zipName) {
+    if (!window.JSZip) { say("无法解压，请先在“文件”App里点开压缩包解压，再选里面的 .srt"); return; }
+    JSZip.loadAsync(buf).then(function (zip) {
+      zipEntries = Object.keys(zip.files).filter(function (n) { return !zip.files[n].dir && /\.(srt|ass|ssa|vtt)$/i.test(n) && !/__MACOSX/.test(n); })
+        .map(function (n) { return { name: n, entry: zip.files[n] }; })
+        .sort(function (x, y) { return score(y.name) - score(x.name); });
+      if (!zipEntries.length) { say("压缩包里没有找到 .srt / .ass / .vtt 字幕"); return; }
+      $("pick").innerHTML = "";
+      zipEntries.forEach(function (z, i) { var o = document.createElement("option"); o.value = i; o.textContent = z.name.split("/").pop(); $("pick").appendChild(o); });
+      $("pickrow").hidden = zipEntries.length < 2;
+      pickEntry(0);
+    }).catch(function () { say("压缩包打不开（可能有密码或不是 zip 格式）"); });
+  }
+  function pickEntry(i) {
+    var z = zipEntries[i]; if (!z) return;
+    z.entry.async("arraybuffer").then(function (b) { useText(decode(b), z.name.split("/").pop()); })
+      .catch(function () { say("读取压缩包里的文件失败"); });
+  }
+  $("pick").addEventListener("change", function () { pickEntry(Number(this.value)); });
+  $("file").addEventListener("change", function () {
+    var f = this.files && this.files[0]; if (!f) return;
+    var r = new FileReader();
+    r.onload = function () {
+      var head = new Uint8Array(r.result, 0, Math.min(2, r.result.byteLength));
+      if (/\.zip$/i.test(f.name) || (head[0] === 0x50 && head[1] === 0x4B)) { openZip(r.result, f.name); return; }
+      $("pickrow").hidden = true;
+      useText(decode(r.result), f.name);
+    };
+    r.onerror = function () { say("读取文件失败，请重试"); };
+    r.readAsArrayBuffer(f);
+    this.value = "";
+  });
+
+  /* ---------- Controls ---------- */
+  $("play").addEventListener("click", function () {
+    if (running) { base = now(); running = false; } else { if (base >= duration()) base = 0; startedAt = Date.now(); running = true; }
+    save(); updatePlay();
+  });
+  [["b-10", -10000], ["b-1", -1000], ["f-1", 1000], ["f-10", 10000]].forEach(function (p) {
+    $(p[0]).addEventListener("click", function () { setTime(now() + p[1]); armHide(); });
+  });
+  $("prev").addEventListener("click", function () {
+    var t = now(), i = indexAt(t);
+    if (i >= 0 && t - cues[i].s < 1500) i--;          // already near the start of this line: go to the one before
+    setTime(i >= 0 ? cues[i].s : 0); armHide();
+  });
+  $("nextb").addEventListener("click", function () {
+    var i = indexAt(now()) + 1;
+    if (i < cues.length) setTime(cues[i].s); armHide();
+  });
+  function jump() {
+    var v = $("jump").value.trim(); if (!v) return;
+    var parts = v.split(/[:：.\s]+/).map(Number);
+    if (parts.some(isNaN) || parts.length > 3) { say("请输入 分:秒 或 时:分:秒，例如 15:00"); return; }
+    if (parts.length === 1) parts = [parts[0], 0];     // a bare number means minutes
+    var sec = parts.reduce(function (a, n) { return a * 60 + n; }, 0);
+    setTime(sec * 1000); $("jump").value = ""; $("jump").blur(); say("已跳转到 " + fmt(sec * 1000));
+  }
+  $("go").addEventListener("click", jump);
+  $("jump").addEventListener("keydown", function (e) { if (e.key === "Enter") jump(); });
+  $("seek").addEventListener("input", function () { seeking = true; $("clock").textContent = fmt(this.value * 1000); clearTimeout(hideTimer); });
+  $("seek").addEventListener("change", function () { seeking = false; setTime(this.value * 1000); armHide(); });
+  $("reset").addEventListener("click", function () { running = false; setTime(0); updatePlay(); });
+  $("speed").addEventListener("change", function () { base = now(); startedAt = Date.now(); speed = Number(this.value); save(); });
+  /* Full screen: use the system's when it exists; otherwise fall back to hiding every control. */
+  function fsElement() { return document.fullscreenElement || document.webkitFullscreenElement; }
+  function immersive(reason) {
+    document.body.classList.add("hide"); clearTimeout(hideTimer);
+    say(reason || "已全屏，点画面显示控制栏");
+  }
+  /* Video mode: the phone will not let a page go full screen, but it will let a video.
+     So the subtitles are drawn on a canvas, streamed into a <video>, and that video goes full screen. */
+  var vid = $("vid"), cv = $("cv"), ctx = cv.getContext("2d"), videoTimer = null, videoOn = false;
+  function wrap(text, maxW) {
+    var out = [], units = CJK.test(text) ? Array.from(text) : text.split(/(\s+)/), line = "";
+    units.forEach(function (u) {
+      if (line && ctx.measureText(line + u).width > maxW) { out.push(line.trim()); line = /^\s+$/.test(u) ? "" : u; } else line += u;
+    });
+    if (line.trim()) out.push(line.trim());
+    return out;
+  }
+  function drawFrame() {
+    var W = cv.width, H = cv.height, t = now(), light = $("light").value / 100, k = 1.5;
+    var zhPx = $("size").value * k, enPx = $("ensize").value * k, rows = [];
+    ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+    var i = indexAt(t), active = [];
+    for (var j = i; j >= 0 && j > i - 4; j--) if (cues[j].e > t) active.unshift(cues[j].t);
+    active.forEach(function (cue) {
+      shown(cue).forEach(function (l) {
+        var px = l.en ? enPx : zhPx;
+        ctx.font = (l.en ? "400 " : "500 ") + px + "px -apple-system, 'PingFang SC', 'Noto Sans SC', sans-serif";
+        wrap(l.text, W * 0.92).forEach(function (piece) { rows.push({ text: piece, px: px, en: l.en, font: ctx.font }); });
+      });
+    });
+    var total = rows.reduce(function (s, r) { return s + r.px * 1.4; }, 0), y = (H - total) / 2;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    rows.forEach(function (r) {
+      ctx.font = r.font; ctx.fillStyle = "rgba(255,255,255," + (r.en ? light * 0.62 : light) + ")";
+      ctx.fillText(r.text, W / 2, y + r.px * 0.7); y += r.px * 1.4;
+    });
+    ctx.font = "400 20px -apple-system, sans-serif"; ctx.textAlign = "right"; ctx.fillStyle = "rgba(255,255,255,0.22)";
+    ctx.fillText(fmt(t) + (running ? "" : "  已暂停"), W - 24, H - 24);   // also keeps frames flowing
+  }
+  function stopVideo() {
+    if (!videoOn) return;
+    videoOn = false; clearInterval(videoTimer); vid.pause(); showPanel(); armHide();
+  }
+  function startVideo() {
+    if (!cv.captureStream || !vid.webkitEnterFullscreen) return false;
+    try {
+      drawFrame();
+      if (!vid.srcObject) vid.srcObject = cv.captureStream(15);
+      videoOn = true; clearInterval(videoTimer); videoTimer = setInterval(drawFrame, 100);
+      var go = function () { try { vid.webkitEnterFullscreen(); } catch (e) { stopVideo(); immersive("无法进入视频全屏，已隐藏全部按钮；点画面恢复"); } };
+      var pl = vid.play();
+      if (pl && pl.then) pl.then(go).catch(function () { stopVideo(); immersive("无法进入视频全屏，已隐藏全部按钮；点画面恢复"); }); else go();
+      return true;
+    } catch (e) { stopVideo(); return false; }
+  }
+  vid.addEventListener("webkitendfullscreen", stopVideo);
+  // The full-screen player's own pause and play buttons drive the subtitle clock.
+  vid.addEventListener("pause", function () { if (videoOn && running) { base = now(); running = false; save(); updatePlay(); drawFrame(); } });
+  vid.addEventListener("play", function () { if (videoOn && !running && base > 0 && base < duration()) { startedAt = Date.now(); running = true; save(); updatePlay(); clearTimeout(hideTimer); } });
+
+  $("full").addEventListener("click", function () {
+    var el = document.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (fsElement()) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
+    if (!req) {                             // iPhone: no page full screen, use the video route
+      if (!startVideo()) immersive("此设备不支持视频全屏，已隐藏全部按钮；点画面恢复");
+      return;
+    }
+    try {
+      Promise.resolve(req.call(el)).then(function () { immersive(); })
+        .catch(function () { immersive("无法进入系统全屏，已隐藏全部按钮；点画面恢复"); });
+    } catch (e) { immersive("无法进入系统全屏，已隐藏全部按钮；点画面恢复"); }
+  });
+  ["fullscreenchange", "webkitfullscreenchange"].forEach(function (ev) {
+    document.addEventListener(ev, function () { $("full").textContent = fsElement() ? "退出全屏" : "全屏"; if (!fsElement()) { showPanel(); armHide(); } });
+  });
+  function prefs() {
+    document.documentElement.style.setProperty("--sub-size", $("size").value + "px");
+    document.documentElement.style.setProperty("--en-size", $("ensize").value + "px");
+    document.documentElement.style.setProperty("--sub-light", $("light").value / 100);
+    store.set("prefs", { size: $("size").value, ensize: $("ensize").value, light: $("light").value, mode: $("mode").value });
+    lastShown = null;
+  }
+  $("size").addEventListener("input", prefs); $("light").addEventListener("input", prefs); $("ensize").addEventListener("input", prefs); $("mode").addEventListener("change", prefs);
+  $("more").addEventListener("toggle", function () { if (this.open) clearTimeout(hideTimer); else armHide(); });
+  function toggle() { if (document.body.classList.contains("hide")) { showPanel(); armHide(); } else document.body.classList.add("hide"); }
+  $("stage").addEventListener("click", toggle);
+  $("stage").addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
+  $("panel").addEventListener("pointerdown", armHide);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && running) requestWake(); });
+
+  /* ---------- Start ---------- */
+  var p = store.get("prefs"); if (p) { $("size").value = p.size; $("light").value = p.light; if (p.ensize) $("ensize").value = p.ensize; $("mode").value = p.mode || (p.zhonly ? "zh" : "mix"); if ($("mode").selectedIndex < 0) $("mode").value = "mix"; }
+  prefs();
+  var saved = store.get("subs"), st = store.get("state");
+  if (saved && saved.text && load(saved.text, saved.name, false, true)) {
+    if (st) {                                // resume after a reload, including time that passed while the page was closed
+      base = st.base || 0; startedAt = st.startedAt || Date.now(); running = !!st.running; speed = st.speed || 1;
+      $("speed").value = String(speed); if ($("speed").selectedIndex < 0) { $("speed").value = "1"; speed = 1; }
+      if (running && now() >= duration()) { running = false; base = 0; }
+    }
+  } else { load(DEMO, "", true, false); }
+  updatePlay(); loop();
+})();
+</script>
